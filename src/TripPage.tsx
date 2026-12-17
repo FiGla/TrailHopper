@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import * as api from './api'
 import type { Car, CarInput, Passenger, TripData } from './api'
 
@@ -16,6 +16,8 @@ export default function TripPage({ slug }: { slug: string }) {
   const [loadError, setLoadError] = useState('')
   const [dialog, setDialog] = useState<Dialog>(null)
   const [copied, setCopied] = useState(false)
+  const [notice, setNotice] = useState<{ message: string; error: boolean } | null>(null)
+  const noticeTimer = useRef<number | undefined>(undefined)
 
   const load = useCallback(async () => {
     try {
@@ -38,6 +40,14 @@ export default function TripPage({ slug }: { slug: string }) {
     }
   }, [load])
 
+  useEffect(() => () => window.clearTimeout(noticeTimer.current), [])
+
+  function notify(message: string, error = false) {
+    window.clearTimeout(noticeTimer.current)
+    setNotice({ message, error })
+    noticeTimer.current = window.setTimeout(() => setNotice(null), 3500)
+  }
+
   // Runs an action, refreshes the data, returns an error message or null.
   async function act(fn: () => Promise<unknown>): Promise<string | null> {
     try {
@@ -50,13 +60,26 @@ export default function TripPage({ slug }: { slug: string }) {
     }
   }
 
-  async function quick(fn: () => Promise<unknown>) {
+  async function quick(fn: () => Promise<unknown>, successMessage: string) {
     const err = await act(fn)
-    if (err) alert(err)
+    notify(err ?? successMessage, Boolean(err))
   }
 
   if (data === undefined) {
-    return <main className="page"><p>{loadError || 'Loading trip…'}</p></main>
+    return (
+      <main className="page state-page" aria-live="polite">
+        {loadError ? (
+          <div className="state-card">
+            <span className="state-icon" aria-hidden="true">!</span>
+            <h1>We couldn't load this trip</h1>
+            <p>{loadError}</p>
+            <button className="primary" onClick={() => { setLoadError(''); void load() }}>Try again</button>
+          </div>
+        ) : (
+          <div className="loading-state"><span className="spinner" aria-hidden="true" /> Loading your trip…</div>
+        )}
+      </main>
+    )
   }
   if (data === null) {
     return (
@@ -74,35 +97,52 @@ export default function TripPage({ slug }: { slug: string }) {
 
   async function share() {
     if (navigator.share) {
-      try { await navigator.share({ title: trip.title, url: link }); return } catch { /* cancelled */ }
+      try {
+        await navigator.share({ title: trip.title, url: link })
+        notify('Trip link shared.')
+        return
+      } catch (error) {
+        if (error instanceof Error && error.name === 'AbortError') return
+      }
     }
     try {
       await navigator.clipboard.writeText(link)
       setCopied(true)
+      notify('Trip link copied. Send it to your group.')
       setTimeout(() => setCopied(false), 2000)
     } catch {
-      prompt('Copy this link', link)
+      notify('Copy the trip link from your browser address bar.', true)
     }
   }
   const whatsapp = `https://wa.me/?text=${encodeURIComponent(`Carpool for ${trip.title}: ${link}`)}`
 
   return (
-    <main className="page">
-      <a className="back" href="#/">New trip</a>
+    <main className="page trip-page">
+      <header className="trip-nav">
+        <a href="#/" className="wordmark">
+          <span className="brand-mark" aria-hidden="true">T</span>
+          TrailHopper
+        </a>
+        <a className="back" href="#/">＋ New trip</a>
+      </header>
       <header className="trip-head">
+        <p className="eyebrow">The group getaway</p>
         <h1>{trip.title}</h1>
         <p className="meta">
           {[formatDate(trip.date), trip.destination].filter(Boolean).join(' – ')}
         </p>
         {trip.description && <p>{trip.description}</p>}
         <div className="row">
-          <button className="primary" onClick={share}>{copied ? 'Link copied' : 'Share link'}</button>
+          <button className="primary" onClick={share}>{copied ? '✓ Link copied' : 'Share trip'}</button>
           <a className="btn" href={whatsapp} target="_blank" rel="noreferrer">WhatsApp</a>
         </div>
       </header>
 
       <div className="summary">
-        <strong>{freeSeats}</strong> of {totalSeats} seats free · <strong>{waiting.length}</strong> waiting
+        <div className="summary-stat"><strong>{freeSeats}</strong><span>open seats</span></div>
+        <span className="summary-divider" aria-hidden="true" />
+        <div className="summary-stat"><strong>{waiting.length}</strong><span>looking for a ride</span></div>
+        <span className="summary-total">{totalSeats} total seats</span>
       </div>
 
       <section>
@@ -133,16 +173,16 @@ export default function TripPage({ slug }: { slug: string }) {
               <ul className="riders">
                 {c.passengers.map((p) => (
                   <RiderRow key={p.id} p={p} current={c.id} cars={cars}
-                    onMove={(to) => quick(() => api.movePassenger(slug, p.id, to))}
+                    onMove={(to) => quick(() => api.movePassenger(slug, p.id, to), `${p.name}’s ride updated.`)}
                     onEdit={() => setDialog({ kind: 'rider', carId: c.id, rider: p })}
-                    onDelete={() => confirm(`Remove ${p.name}?`) && quick(() => api.deletePassenger(slug, p.id))} />
+                    onDelete={() => confirm(`Remove ${p.name}?`) && quick(() => api.deletePassenger(slug, p.id), `${p.name} removed from the trip.`)} />
                 ))}
               </ul>
               <div className="row">
                 <button disabled={left === 0} onClick={() => setDialog({ kind: 'rider', carId: c.id })}>Take a seat</button>
-                <button className="ghost" onClick={() => setDialog({ kind: 'car', car: c })}>Edit car</button>
+                <button className="ghost" onClick={() => setDialog({ kind: 'car', car: c })}>Edit details</button>
                 <button className="ghost danger"
-                  onClick={() => confirm(`Delete ${c.driver_name}'s car? Its riders go back to the waiting list.`) && quick(() => api.deleteCar(slug, c.id))}>
+                  onClick={() => confirm(`Delete ${c.driver_name}'s car? Its riders go back to the waiting list.`) && quick(() => api.deleteCar(slug, c.id), `${c.driver_name}’s car was removed.`)}>
                   Delete
                 </button>
               </div>
@@ -160,9 +200,9 @@ export default function TripPage({ slug }: { slug: string }) {
         <ul className="riders card-list">
           {waiting.map((p) => (
             <RiderRow key={p.id} p={p} current={null} cars={cars}
-              onMove={(to) => quick(() => api.movePassenger(slug, p.id, to))}
+              onMove={(to) => quick(() => api.movePassenger(slug, p.id, to), `${p.name}’s ride updated.`)}
               onEdit={() => setDialog({ kind: 'rider', carId: null, rider: p })}
-              onDelete={() => confirm(`Remove ${p.name}?`) && quick(() => api.deletePassenger(slug, p.id))} />
+              onDelete={() => confirm(`Remove ${p.name}?`) && quick(() => api.deletePassenger(slug, p.id), `${p.name} removed from the trip.`)} />
           ))}
         </ul>
       </section>
@@ -172,7 +212,10 @@ export default function TripPage({ slug }: { slug: string }) {
           <CarForm car={dialog.car} onCancel={() => setDialog(null)}
             onSave={async (v) => {
               const err = await act(() => (dialog.car ? api.updateCar(slug, dialog.car.id, v) : api.addCar(slug, v)))
-              if (!err) setDialog(null)
+              if (!err) {
+                setDialog(null)
+                notify(dialog.car ? 'Car details saved.' : 'Car added to the trip.')
+              }
               return err
             }} />
         </Modal>
@@ -184,11 +227,15 @@ export default function TripPage({ slug }: { slug: string }) {
             onSave={async (name, location) => {
               const err = await act(() =>
                 dialog.rider ? api.updatePassenger(slug, dialog.rider.id, name, location) : api.addPassenger(slug, name, location, dialog.carId))
-              if (!err) setDialog(null)
+              if (!err) {
+                setDialog(null)
+                notify(dialog.rider ? 'Rider details saved.' : dialog.carId ? 'You have a seat.' : 'You joined the waiting list.')
+              }
               return err
             }} />
         </Modal>
       )}
+      {notice && <div className={`toast${notice.error ? ' toast-error' : ''}`} role={notice.error ? 'alert' : 'status'}>{notice.message}</div>}
     </main>
   )
 }
@@ -230,15 +277,52 @@ function RiderRow(props: {
 }
 
 function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: React.ReactNode }) {
+  const modalRef = useRef<HTMLDivElement>(null)
+  const onCloseRef = useRef(onClose)
+  onCloseRef.current = onClose
+
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose()
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [onClose])
+    const previouslyFocused = document.activeElement as HTMLElement | null
+    const modal = modalRef.current
+    const focusable = () => modal?.querySelectorAll<HTMLElement>(
+      'button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), a[href]',
+    )
+    const initialFocus = modal?.querySelector<HTMLElement>('[autofocus]') ?? focusable()?.[0]
+    initialFocus?.focus()
+
+    function onKey(e: KeyboardEvent) {
+      if (e.key === 'Escape') {
+        onCloseRef.current()
+        return
+      }
+      if (e.key !== 'Tab') return
+
+      const elements = focusable()
+      if (!elements?.length) return
+      const first = elements[0]
+      const last = elements[elements.length - 1]
+      if (e.shiftKey && document.activeElement === first) {
+        e.preventDefault()
+        last.focus()
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault()
+        first.focus()
+      }
+    }
+
+    document.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('keydown', onKey)
+      previouslyFocused?.focus()
+    }
+  }, [])
   return (
     <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="modal" role="dialog" aria-modal="true" aria-label={title}>
-        <h2>{title}</h2>
+      <div className="modal" ref={modalRef} role="dialog" aria-modal="true" aria-labelledby="modal-title">
+        <div className="modal-heading">
+          <h2 id="modal-title">{title}</h2>
+          <button type="button" className="modal-close" onClick={onClose} aria-label="Close dialog">×</button>
+        </div>
         {children}
       </div>
     </div>
